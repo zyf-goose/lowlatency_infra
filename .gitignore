@@ -1,0 +1,22 @@
+# Build artifacts
+build/
+CMakeFiles/
+CMakeCache.txt
+Makefile
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.out
+
+# IDE/editor state
+.vscode/
+*.swp
+*.DS_Store
+
+# docs
+*.md
