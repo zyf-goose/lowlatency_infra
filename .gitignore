@@ -17,6 +17,3 @@ cmake-build-*/
 .vscode/
 *.swp
 *.DS_Store
-
-# docs
-*.md
