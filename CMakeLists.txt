@@ -29,6 +29,28 @@ target_link_libraries(example_app
 )
 target_compile_definitions(example_app PRIVATE HAVE_NUMA)
 
+# Cache benchmark
+add_executable(benchmark_cache
+    profile/benchmark_cache.cpp
+)
+
+target_link_libraries(benchmark_cache
+    Threads::Threads
+    ${NUMA_LIB}
+)
+target_compile_definitions(benchmark_cache PRIVATE HAVE_NUMA)
+
+# SPSC ring buffer benchmark
+add_executable(benchmark_spsc
+    profile/benchmark_spsc.cpp
+)
+
+target_link_libraries(benchmark_spsc
+    Threads::Threads
+    ${NUMA_LIB}
+)
+target_compile_definitions(benchmark_spsc PRIVATE HAVE_NUMA)
+
 # Copy config file to build directory
 configure_file(
     ${CMAKE_SOURCE_DIR}/config.ini
