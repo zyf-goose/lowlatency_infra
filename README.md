@@ -28,4 +28,58 @@ Tune allocator sizes in `config.ini`:
 `Core::Init::init("config.ini")` loads the file at startup; defaults are used if the file is missing.
 
 ## Example
-`app/example_usage.cpp` shows thread pinning, per-thread allocations, and pipeline deallocation of an `Order` object.
+`app/example.cpp` is a hot-path HFT simulation: a producer thread publishes `Order` data into an SPSC ring at a configurable batch interval, and a consumer thread performs CPU-bound work and forwards to a fake next stage. It reports throughput, latency samples, queue depth samples, backpressure wait time, and sampled enqueue/dequeue/work timing breakdowns. It also checks whether producer/consumer CPUs share a physical core.
+
+Run:
+```bash
+./build/example_app
+```
+
+Sample result:
+```
+Loaded configuration from: config.ini
+CPU topology: producer (pkg 0, core 1), consumer (pkg 0, core 4)
+=== HFT hot-path benchmark ===
+messages:      50000000
+warmup:        200000
+interval_ns:   200
+work_iters:    5
+ring_capacity: 65536
+batch:         8
+sample_rate:   1000
+depth_sample:  2000
+profile_rate:  1000
+producer_cpu:  2
+consumer_cpu:  8
+
+consumed:      50000000
+elapsed_s:     1.25
+ns_per_op:     25
+Mops:          40
+producer_spins:0
+producer_full_events: 0
+enqueue_commit_ns_avg: 9.11188
+consumer_spins:24578674
+consumer_empty_events: 5134869
+consumer_empty_wait_ns_avg: 105.059
+dequeue_ns_avg: 33.3743
+work_ns_avg:   24.2864
+sink:          17188035347025253841
+
+latency_ns (samples=50000)
+  min:  86
+  p50:  146
+  p95:  1469
+  p99:  15040
+  p999:  70298
+  max:  125764
+  mean: 724.606
+queue_depth (samples=25000)
+  min:  7
+  p50:  7
+  p95:  127
+  p99:  783
+  p999:  3063
+  max:  4959
+  mean: 42.072
+```
