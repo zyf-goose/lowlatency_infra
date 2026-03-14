@@ -2,109 +2,177 @@
 #include "core/ThreadLocalCache.hpp"
 #include "utils/ThreadPinning.hpp"
 #include <chrono>
+#include <cstdint>
 #include <iostream>
+#include <new>
 #include <string>
 
 struct Order {
-    uint64_t order_id;
+    std::uint64_t order_id;
     double price;
     int quantity;
 };
 
+struct QuoteUpdate {
+    std::uint64_t quote_id;
+    double bid;
+    double ask;
+    int bid_qty;
+    int ask_qty;
+    char venue[24];
+};
+
 using Clock = std::chrono::steady_clock;
+
+template <typename T>
+T* allocate_object() {
+    void* storage = Core::ThreadLocalCache::allocate(sizeof(T));
+    if (!storage) {
+        return nullptr;
+    }
+
+    return new (storage) T{};
+}
+
+template <typename T>
+void deallocate_object(T* ptr) {
+    if (!ptr) {
+        return;
+    }
+
+    ptr->~T();
+    Core::ThreadLocalCache::deallocate(ptr, sizeof(T));
+}
 
 struct BenchStats {
     std::string name;
     double ns_per_op;
-    size_t iterations;
-    Core::ThreadLocalCache<Order>::Metrics metrics;
+    std::size_t iterations;
+    Core::ThreadLocalCache::Metrics metrics;
+    std::string cache_state;
 };
 
-BenchStats run_hit_benchmark(size_t iterations) {
-    Core::ThreadLocalCache<Order>::flush_cache();
-    // Prime cache so all measured ops are hits
-    Order* warm = Core::ThreadLocalCache<Order>::allocate();
+BenchStats run_hit_benchmark(std::size_t iterations) {
+    Core::ThreadLocalCache::flush_size_class(sizeof(Order));
+    Order* warm = allocate_object<Order>();
     if (warm) {
-        Core::ThreadLocalCache<Order>::deallocate(warm);
+        deallocate_object(warm);
     }
-    Core::ThreadLocalCache<Order>::reset_metrics();
+    Core::ThreadLocalCache::reset_metrics();
 
     auto start = Clock::now();
-    for (size_t i = 0; i < iterations; ++i) {
-        Order* o = Core::ThreadLocalCache<Order>::allocate();
-        Core::ThreadLocalCache<Order>::deallocate(o);
+    for (std::size_t i = 0; i < iterations; ++i) {
+        Order* order = allocate_object<Order>();
+        deallocate_object(order);
     }
     auto end = Clock::now();
 
-    BenchStats stats;
-    stats.name = "cache-hit";
-    stats.iterations = iterations;
-    stats.metrics = Core::ThreadLocalCache<Order>::get_metrics();
-    stats.ns_per_op = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count() /
-                      static_cast<double>(iterations);
-    return stats;
+    return BenchStats{
+        "cache-hit",
+        std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count() /
+            static_cast<double>(iterations),
+        iterations,
+        Core::ThreadLocalCache::get_metrics(),
+        "order=" + std::to_string(Core::ThreadLocalCache::cache_size(sizeof(Order)))
+    };
 }
 
-BenchStats run_miss_benchmark(size_t iterations) {
-    Core::ThreadLocalCache<Order>::flush_cache();
-    Core::ThreadLocalCache<Order>::reset_metrics();
+BenchStats run_miss_benchmark(std::size_t iterations) {
+    Core::ThreadLocalCache::flush_size_class(sizeof(Order));
+    Core::ThreadLocalCache::reset_metrics();
 
     auto start = Clock::now();
-    for (size_t i = 0; i < iterations; ++i) {
-        // Force cache empty each iteration so allocate pulls from global
-        Core::ThreadLocalCache<Order>::flush_cache();
-        Order* o = Core::ThreadLocalCache<Order>::allocate();
-        Core::ThreadLocalCache<Order>::deallocate(o);
+    for (std::size_t i = 0; i < iterations; ++i) {
+        Core::ThreadLocalCache::flush_size_class(sizeof(Order));
+        Order* order = allocate_object<Order>();
+        deallocate_object(order);
     }
     auto end = Clock::now();
 
-    BenchStats stats;
-    stats.name = "cache-miss";
-    stats.iterations = iterations;
-    stats.metrics = Core::ThreadLocalCache<Order>::get_metrics();
-    stats.ns_per_op = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count() /
-                      static_cast<double>(iterations);
-    return stats;
+    return BenchStats{
+        "cache-miss",
+        std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count() /
+            static_cast<double>(iterations),
+        iterations,
+        Core::ThreadLocalCache::get_metrics(),
+        "order=" + std::to_string(Core::ThreadLocalCache::cache_size(sizeof(Order)))
+    };
 }
 
-BenchStats run_mixed_benchmark(size_t iterations, size_t flush_every) {
-    Core::ThreadLocalCache<Order>::flush_cache();
-    // Prime cache then measure mixed workload
-    Order* warm = Core::ThreadLocalCache<Order>::allocate();
+BenchStats run_mixed_benchmark(std::size_t iterations, std::size_t flush_every) {
+    Core::ThreadLocalCache::flush_size_class(sizeof(Order));
+    Order* warm = allocate_object<Order>();
     if (warm) {
-        Core::ThreadLocalCache<Order>::deallocate(warm);
+        deallocate_object(warm);
     }
-    Core::ThreadLocalCache<Order>::reset_metrics();
+    Core::ThreadLocalCache::reset_metrics();
 
     auto start = Clock::now();
-    for (size_t i = 0; i < iterations; ++i) {
+    for (std::size_t i = 0; i < iterations; ++i) {
         if (flush_every && (i % flush_every == 0)) {
-            Core::ThreadLocalCache<Order>::flush_cache();
+            Core::ThreadLocalCache::flush_size_class(sizeof(Order));
         }
-        Order* o = Core::ThreadLocalCache<Order>::allocate();
-        Core::ThreadLocalCache<Order>::deallocate(o);
+
+        Order* order = allocate_object<Order>();
+        deallocate_object(order);
     }
     auto end = Clock::now();
 
-    BenchStats stats;
-    stats.name = "mixed";
-    stats.iterations = iterations;
-    stats.metrics = Core::ThreadLocalCache<Order>::get_metrics();
-    stats.ns_per_op = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count() /
-                      static_cast<double>(iterations);
-    return stats;
+    return BenchStats{
+        "mixed",
+        std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count() /
+            static_cast<double>(iterations),
+        iterations,
+        Core::ThreadLocalCache::get_metrics(),
+        "order=" + std::to_string(Core::ThreadLocalCache::cache_size(sizeof(Order)))
+    };
 }
 
-void print_stats(const BenchStats& s) {
-    std::cout << "=== " << s.name << " ===" << '\n';
-    std::cout << "iterations: " << s.iterations << '\n';
-    std::cout << "ns/op:      " << s.ns_per_op << '\n';
-    std::cout << "alloc_hits: " << s.metrics.alloc_hits << '\n';
-    std::cout << "alloc_miss: " << s.metrics.alloc_misses << '\n';
-    std::cout << "deallocs:   " << s.metrics.deallocations << '\n';
-    std::cout << "returned:   " << s.metrics.returned_to_global << '\n';
-    std::cout << "flushes:    " << s.metrics.cache_flushes << '\n';
-    std::cout << "cache_size: " << Core::ThreadLocalCache<Order>::cache_size() << "\n\n";
+BenchStats run_mixed_size_benchmark(std::size_t iterations, std::size_t flush_every) {
+    Core::ThreadLocalCache::flush_all();
+    Order* warm_order = allocate_object<Order>();
+    QuoteUpdate* warm_quote = allocate_object<QuoteUpdate>();
+    deallocate_object(warm_quote);
+    deallocate_object(warm_order);
+    Core::ThreadLocalCache::reset_metrics();
+
+    auto start = Clock::now();
+    for (std::size_t i = 0; i < iterations; ++i) {
+        if (flush_every && (i % flush_every == 0)) {
+            Core::ThreadLocalCache::flush_all();
+        }
+
+        if ((i & 1U) == 0U) {
+            Order* order = allocate_object<Order>();
+            deallocate_object(order);
+        } else {
+            QuoteUpdate* quote = allocate_object<QuoteUpdate>();
+            deallocate_object(quote);
+        }
+    }
+    auto end = Clock::now();
+
+    return BenchStats{
+        "mixed-size",
+        std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count() /
+            static_cast<double>(iterations),
+        iterations,
+        Core::ThreadLocalCache::get_metrics(),
+        "order=" + std::to_string(Core::ThreadLocalCache::cache_size(sizeof(Order))) +
+            " quote=" + std::to_string(Core::ThreadLocalCache::cache_size(sizeof(QuoteUpdate)))
+    };
+}
+
+void print_stats(const BenchStats& stats) {
+    std::cout << "=== " << stats.name << " ===" << '\n';
+    std::cout << "iterations: " << stats.iterations << '\n';
+    std::cout << "ns/op:      " << stats.ns_per_op << '\n';
+    std::cout << "alloc_hits: " << stats.metrics.alloc_hits << '\n';
+    std::cout << "alloc_miss: " << stats.metrics.alloc_misses << '\n';
+    std::cout << "deallocs:   " << stats.metrics.deallocations << '\n';
+    std::cout << "returned:   " << stats.metrics.returned_to_global << '\n';
+    std::cout << "flushes:    " << stats.metrics.cache_flushes << '\n';
+    std::cout << "cache_size: " << stats.cache_state << "\n\n";
 }
 
 int main() {
@@ -115,15 +183,17 @@ int main() {
 
     Utils::ThreadPinning::pin_to_cpu(0);
 
-    constexpr size_t iters = 2000000;
+    constexpr std::size_t iters = 2000000;
 
-    auto hit = run_hit_benchmark(iters);
-    auto miss = run_miss_benchmark(iters / 16); // miss path is slower; fewer iterations
-    auto mixed = run_mixed_benchmark(iters, 1024);
+    const auto hit = run_hit_benchmark(iters);
+    const auto miss = run_miss_benchmark(iters / 16);
+    const auto mixed = run_mixed_benchmark(iters, 1024);
+    const auto mixed_size = run_mixed_size_benchmark(iters, 1024);
 
     print_stats(hit);
     print_stats(miss);
     print_stats(mixed);
+    print_stats(mixed_size);
 
     return 0;
 }

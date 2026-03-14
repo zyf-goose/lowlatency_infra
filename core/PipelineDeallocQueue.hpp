@@ -1,9 +1,8 @@
 #pragma once
 #include "SPSCRingBuffer.hpp"
 #include "ThreadLocalCache.hpp"
-#include <algorithm>
-#include <array>
 #include <cstddef>
+#include <vector>
 
 namespace Core {
 
@@ -39,7 +38,7 @@ public:
 
     void deallocate_batch(T* batch[], std::size_t count) {
         for (std::size_t i = 0; i < count; ++i) {
-            ThreadLocalCache<T>::deallocate_cross_thread(batch[i]);
+            ThreadLocalCache::deallocate_cross_thread(batch[i], sizeof(T));
         }
     }
 

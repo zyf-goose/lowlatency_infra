@@ -1,33 +1,56 @@
 # Low-Latency Infrastructure
 
-Lightweight building blocks for a low-latency C++ stack (memory pool, SPSC ring buffer, pipeline-friendly deallocation, and thread pinning). Designed for quant/infra interview projects where simplicity and predictable performance matter.
+Lightweight building blocks for a low-latency C++ stack: a segregated slab allocator, an SPSC ring buffer, pipeline-friendly deallocation, and CPU pinning helpers. The code is aimed at quant/infra interview projects where deterministic behavior and benchmarkability matter more than feature breadth.
 
 ## Components
-- Memory pool: Huge-page friendly slab allocator with thread-local caches and cross-thread return path (`core/GlobalSlabAllocator.hpp`, `core/ThreadLocalCache.hpp`).
-- Ring buffer: Single-producer/single-consumer ring with sequence-numbered slots and batch publish (`core/SPSCRingBuffer.hpp`).
-- Pipeline deallocation: Queue to batch handoff frees between pipeline stages (`core/PipelineDeallocQueue.hpp`).
-- Thread pinning: Basic CPU pinning helpers (`utils/ThreadPinning.hpp`).
-- Config: INI loader used to tune sizes without recompiling (`config.ini`, `core/Config.hpp`, `core/Init.hpp`).
+- Memory pool: non-templated thread-local size-class cache backed by a central slab allocator. Local hit path is pointer-only; central refill/drain is batched and mutex-protected (`core/ThreadLocalCache.hpp`, `core/GlobalSlabAllocator.hpp`).
+- Ring buffer: single-producer/single-consumer ring with sequence-numbered slots and batch publish (`core/SPSCRingBuffer.hpp`).
+- Pipeline deallocation: typed queue for passing frees downstream-to-upstream while routing actual returns through the raw cache API (`core/PipelineDeallocQueue.hpp`).
+- Thread pinning: basic CPU affinity helpers (`utils/ThreadPinning.hpp`).
+- Config: INI loader used to tune allocator sizing without recompiling (`config.ini`, `core/Config.hpp`, `core/Init.hpp`).
+
+## Allocator Model
+The allocator is now segregated by power-of-two size class:
+- `Core::ThreadLocalCache` is a single non-template cache per thread.
+- `allocate(size)` and `deallocate(ptr, size)` operate on raw storage. Callers pass `sizeof(T)` and own placement new / explicit destruction.
+- `GlobalSlabAllocator` keeps one central free list per `(node_id, size_class)`, so pools do not mix slot sizes.
+- `slot_size = next_power_of_two(max(requested_size, sizeof(Node)))`, which is enough for `Node` overlay and for object alignment when callers pass `sizeof(T)`.
+
+Example:
+```cpp
+void* storage = Core::ThreadLocalCache::allocate(sizeof(Order));
+Order* order = new (storage) Order{123, 101.25, 10};
+
+order->~Order();
+Core::ThreadLocalCache::deallocate(order, sizeof(Order));
+```
+
+Cross-thread returns use `deallocate_cross_thread(ptr, sizeof(T))`. Benchmarks and tests can drain one class with `flush_size_class(sizeof(T))` or all local classes with `flush_all()`.
 
 ## Build
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build
+cmake --build build -j
 ./build/example_app
+./build/benchmark_cache
+./build/benchmark_spsc
 ```
 
-Dependencies: a C++17 compiler and pthreads. NUMA support is optional; if `libnuma` is present CMake defines `HAVE_NUMA` and binds allocations to NUMA nodes. Without it, the code falls back to single-node behavior and still builds.
+Dependencies:
+- C++17 compiler
+- pthreads
+- `libnuma` development package (`CMakeLists.txt` currently requires it at configure time)
 
 ## Configuration
 Tune allocator sizes in `config.ini`:
-- `slab_size`: bytes per slab pulled from the OS (default 2MB)
-- `batch_size`: nodes fetched per global allocation (default 64)
-- `max_cache_size`: thread-local cache cap before returning half to the global pool (default 128)
-- `hugepage_size`: page size to align allocations (default 2MB)
+- `slab_size`: bytes per slab pulled from the OS (default 2 MB)
+- `batch_size`: slots fetched per global refill (default 64)
+- `max_cache_size`: per-thread, per-size-class local cache cap before returning half to global (default 128)
+- `hugepage_size`: page size used by the huge-page allocator (default 2 MB)
 
-`Core::Init::init("config.ini")` loads the file at startup; defaults are used if the file is missing.
+`Core::Init::init("config.ini")` loads the file at startup. If the file is missing, defaults are used.
 
-## Example
+## Example App
 `app/example.cpp` is a hot-path HFT simulation: a producer thread publishes `Order` data into an SPSC ring at a configurable batch interval, and a consumer thread performs CPU-bound work and forwards to a fake next stage. It reports throughput, latency samples, queue depth samples, backpressure wait time, and sampled enqueue/dequeue/work timing breakdowns. It also checks whether producer/consumer CPUs share a physical core.
 
 Run:
@@ -83,3 +106,7 @@ queue_depth (samples=25000)
   max:  4959
   mean: 42.072
 ```
+
+## Benchmarks
+- `benchmark_cache`: exercises the raw size-class cache with cache-hit, cache-miss, single-size mixed, and mixed-size workloads.
+- `benchmark_spsc`: measures the standalone SPSC ring buffer throughput.
